@@ -10,6 +10,7 @@
 //! as a `readcon.ConFrame` parsed from the stored CON text, so the frame
 //! carries the JSON metadata line (energy, units, sections) and works with
 //! `coords_array`, `forces_array`, `write_con` and the ASE helpers.
+//! `ObservationArchive` is the Python face of the Rust writer.
 
 use std::path::{Path, PathBuf};
 
@@ -20,6 +21,7 @@ use pyo3::exceptions::{
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
+use crate::archive::ObservationArchive;
 use crate::corpus::ConCorpus;
 use crate::error::Error;
 use crate::keys::FrameKey;
@@ -522,11 +524,192 @@ impl PyArchiveIterator {
     }
 }
 
+/// Writer for an observation archive at ``dir`` (``dir/observations.rdb``).
+///
+/// ``atomic_numbers`` fixes the composition in caller order and ``cell`` the
+/// three orthorhombic box lengths. ``append`` queues one evaluation for a
+/// background writer thread and returns; ``flush`` waits until the queue is
+/// on disk. Each row is stored as its own single-frame trajectory, with
+/// trajectory ids continuing across restarts. Close the writer before an
+/// ``ArchiveReader`` opens the same archive in the same process.
+#[pyclass(name = "ObservationArchive", module = "readcon_db")]
+pub(crate) struct PyObservationArchive {
+    inner: Option<ObservationArchive>,
+    dir: PathBuf,
+}
+
+/// Flatten `(n, 3)` rows or a flat sequence of `3 * n` floats. A numpy
+/// array is read through `tolist()`.
+fn flat_xyz(values: &Bound<'_, PyAny>, what: &str) -> PyResult<Vec<f64>> {
+    let listed;
+    let values = if values.hasattr("tolist")? {
+        listed = values.call_method0("tolist")?;
+        &listed
+    } else {
+        values
+    };
+    if let Ok(flat) = values.extract::<Vec<f64>>() {
+        return Ok(flat);
+    }
+    let rows: Vec<[f64; 3]> = values.extract().map_err(|_| {
+        PyValueError::new_err(format!(
+            "{what} must be (natoms, 3) rows or 3 * natoms floats"
+        ))
+    })?;
+    Ok(rows.into_iter().flatten().collect())
+}
+
+impl PyObservationArchive {
+    fn inner(&self) -> PyResult<&ObservationArchive> {
+        self.inner.as_ref().ok_or_else(|| {
+            PyValueError::new_err(format!(
+                "observation archive {} is closed",
+                self.dir.display()
+            ))
+        })
+    }
+}
+
+#[pymethods]
+impl PyObservationArchive {
+    #[new]
+    fn new(
+        py: Python<'_>,
+        dir: PathBuf,
+        atomic_numbers: Vec<u32>,
+        cell: [f64; 3],
+    ) -> PyResult<Self> {
+        if atomic_numbers.is_empty() {
+            return Err(PyValueError::new_err("atomic_numbers is empty"));
+        }
+        let open_dir = dir.clone();
+        let inner = py
+            .detach(move || ObservationArchive::open(open_dir, atomic_numbers, cell))
+            .map_err(|e| {
+                ArchiveError::new_err(format!(
+                    "cannot open observation archive {}: {e}",
+                    dir.display()
+                ))
+            })?;
+        Ok(Self {
+            inner: Some(inner),
+            dir,
+        })
+    }
+
+    /// Archive directory.
+    #[getter]
+    fn path(&self) -> String {
+        self.dir.display().to_string()
+    }
+
+    /// Atoms per row.
+    #[getter]
+    fn natoms(&self) -> PyResult<usize> {
+        Ok(self.inner()?.natoms())
+    }
+
+    /// Queue one evaluation in caller atom order. Returns immediately.
+    fn append(
+        &self,
+        positions: &Bound<'_, PyAny>,
+        forces: &Bound<'_, PyAny>,
+        energy: f64,
+    ) -> PyResult<()> {
+        let inner = self.inner()?;
+        let positions = flat_xyz(positions, "positions")?;
+        let forces = flat_xyz(forces, "forces")?;
+        let want = 3 * inner.natoms();
+        if positions.len() != want || forces.len() != want {
+            return Err(PyValueError::new_err(format!(
+                "expected {want} position and force values, got {} and {}",
+                positions.len(),
+                forces.len()
+            )));
+        }
+        if inner.append(&positions, &forces, energy) {
+            Ok(())
+        } else {
+            Err(ArchiveError::new_err(format!(
+                "observation archive {} is not accepting rows",
+                self.dir.display()
+            )))
+        }
+    }
+
+    /// Block until every queued row is committed or counted as dropped.
+    fn flush(&self, py: Python<'_>) -> PyResult<()> {
+        let inner = self.inner()?;
+        py.detach(|| inner.flush());
+        Ok(())
+    }
+
+    /// Rows committed, including earlier runs.
+    #[getter]
+    fn committed(&self) -> PyResult<u64> {
+        Ok(self.inner()?.committed())
+    }
+
+    /// Rows accepted by ``append``, including rows still queued.
+    #[getter]
+    fn appended(&self) -> PyResult<u64> {
+        Ok(self.inner()?.appended())
+    }
+
+    /// Rows the writer thread could not store.
+    #[getter]
+    fn dropped(&self) -> PyResult<u64> {
+        Ok(self.inner()?.dropped())
+    }
+
+    /// Committed row ``index`` in caller order: ``(positions, forces, energy)``.
+    #[allow(clippy::type_complexity)]
+    fn fetch(
+        &self,
+        py: Python<'_>,
+        index: u64,
+    ) -> PyResult<(Vec<(f64, f64, f64)>, Vec<(f64, f64, f64)>, f64)> {
+        let inner = self.inner()?;
+        let (pos, frc, energy) = py.detach(|| inner.fetch(index)).map_err(|e| match e {
+            Error::MissingFrame(_) => PyIndexError::new_err(format!("no archive row {index}")),
+            other => ArchiveError::new_err(format!(
+                "observation archive {}: {other}",
+                self.dir.display()
+            )),
+        })?;
+        let rows = |v: Vec<f64>| v.chunks_exact(3).map(|c| (c[0], c[1], c[2])).collect();
+        Ok((rows(pos), rows(frc), energy))
+    }
+
+    /// Drain the queue and close the archive.
+    fn close(&mut self, py: Python<'_>) {
+        if let Some(inner) = self.inner.take() {
+            py.detach(move || drop(inner));
+        }
+    }
+
+    fn __enter__(slf: Py<Self>) -> Py<Self> {
+        slf
+    }
+
+    fn __exit__(
+        &mut self,
+        py: Python<'_>,
+        _exc_type: Py<PyAny>,
+        _exc: Py<PyAny>,
+        _tb: Py<PyAny>,
+    ) -> bool {
+        self.close(py);
+        false
+    }
+}
+
 /// Add the archive classes to the module.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyArchiveReader>()?;
     m.add_class::<PyArchiveIterator>()?;
     m.add_class::<PyObservation>()?;
+    m.add_class::<PyObservationArchive>()?;
     m.add("ArchiveError", m.py().get_type::<ArchiveError>())?;
     Ok(())
 }
