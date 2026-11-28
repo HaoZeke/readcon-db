@@ -1369,5 +1369,6 @@ fn readcon_db(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bcast_packed_frames, m)?)?;
     m.add_function(wrap_pyfunction!(unit_conversion_factor, m)?)?;
     m.add_function(wrap_pyfunction!(canonicalize_unit, m)?)?;
+    crate::python_archive::register(m)?;
     Ok(())
 }
