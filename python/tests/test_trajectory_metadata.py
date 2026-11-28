@@ -15,8 +15,12 @@ def _frame(x):
 
 def test_metadata_round_trips_and_survives_appends(tmp_path):
     path = tmp_path / "band.rdb"
-    summary = {"barrier_eV": 1.078, "oracle_calls": 85, "converged": True,
-               "units": {"energy": "eV"}}
+    summary = {
+        "barrier_eV": 1.078,
+        "oracle_calls": 85,
+        "converged": True,
+        "units": {"energy": "eV"},
+    }
     db = ConCorpus(str(path))
     db.append_trajectory_frames(0, [_frame(0.0), _frame(0.5)])
     assert db.trajectory_metadata(0) is None
