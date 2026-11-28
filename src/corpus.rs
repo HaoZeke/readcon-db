@@ -111,6 +111,11 @@ pub struct TrajMeta {
     #[serde(default)]
     /// Fingerprint method recorded by the last topology annotation.
     pub topo_method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Caller-defined JSON object describing the whole trajectory (for
+    /// example the summary of the run that produced it). Absent until
+    /// [`ConCorpus::set_trajectory_metadata`] writes it; appends keep it.
+    pub metadata: Option<serde_json::Value>,
 }
 
 impl TrajMeta {
@@ -1634,6 +1639,46 @@ impl ConCorpus {
             }
             Ok(n)
         })
+    }
+
+    /// Replace the caller-defined metadata object of `traj_id`.
+    ///
+    /// `metadata` must be a JSON object. It describes the trajectory as a
+    /// whole and is kept beside the frame count and source label, so frames
+    /// appended later keep it. A missing trajectory is
+    /// [`Error::MissingFrame`] for `(traj_id, 0)`.
+    pub fn set_trajectory_metadata(
+        &self,
+        traj_id: TrajId,
+        metadata: serde_json::Value,
+    ) -> Result<()> {
+        if !metadata.is_object() {
+            return Err(Error::Message(
+                "trajectory metadata must be a JSON object".into(),
+            ));
+        }
+        let tid_key = traj_id.to_be_bytes();
+        let size = metadata.to_string().len();
+        self.with_write(size, |wtxn| {
+            let mut meta: TrajMeta = match self.traj_meta.get(wtxn, &tid_key[..])? {
+                Some(s) => serde_json::from_str(s)?,
+                None => return Err(Error::MissingFrame(FrameKey { traj_id, frame_idx: 0 })),
+            };
+            meta.metadata = Some(metadata.clone());
+            self.traj_meta
+                .put(wtxn, &tid_key[..], &serde_json::to_string(&meta)?)?;
+            Ok(())
+        })
+    }
+
+    /// The caller-defined metadata object of `traj_id`: `None` when none was
+    /// set, [`Error::MissingFrame`] for `(traj_id, 0)` when the trajectory
+    /// does not exist.
+    pub fn trajectory_metadata(&self, traj_id: TrajId) -> Result<Option<serde_json::Value>> {
+        match self.traj_meta(traj_id)? {
+            Some(meta) => Ok(meta.metadata),
+            None => Err(Error::MissingFrame(FrameKey { traj_id, frame_idx: 0 })),
+        }
     }
 
     /// Metadata for `traj_id`, or `None` when that trajectory has not been created.
@@ -4350,6 +4395,54 @@ mod tests {
     }
 
     #[test]
+    fn trajectory_metadata_round_trips_and_survives_appends() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c");
+        let text = std::fs::read_to_string(fixture("tiny_cuh2.con")).unwrap();
+        {
+            let db = ConCorpus::open(&path).unwrap();
+            db.append_trajectory_str(4, &text, "band").unwrap();
+            assert_eq!(db.trajectory_metadata(4).unwrap(), None);
+            let summary = serde_json::json!({"barrier_eV": 1.078, "oracle_calls": 85});
+            db.set_trajectory_metadata(4, summary.clone()).unwrap();
+            assert_eq!(db.trajectory_metadata(4).unwrap(), Some(summary.clone()));
+            db.extend_trajectory_str(4, &text, "band").unwrap();
+            let meta = db.traj_meta(4).unwrap().unwrap();
+            assert_eq!(meta.metadata, Some(summary));
+            assert_eq!(meta.source, "band");
+            let replaced = serde_json::json!({"converged": true});
+            db.set_trajectory_metadata(4, replaced).unwrap();
+        }
+        let db = ConCorpus::open_readonly(&path).unwrap();
+        assert_eq!(
+            db.trajectory_metadata(4).unwrap(),
+            Some(serde_json::json!({"converged": true}))
+        );
+        assert!(matches!(
+            db.trajectory_metadata(5),
+            Err(Error::MissingFrame(_))
+        ));
+    }
+
+    #[test]
+    fn trajectory_metadata_rejects_non_objects_and_missing_trajectories() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = ConCorpus::open(dir.path().join("c")).unwrap();
+        let text = std::fs::read_to_string(fixture("tiny_cuh2.con")).unwrap();
+        db.append_trajectory_str(0, &text, "band").unwrap();
+        assert!(db
+            .set_trajectory_metadata(0, serde_json::json!([1, 2]))
+            .is_err());
+        assert!(matches!(
+            db.set_trajectory_metadata(9, serde_json::json!({})),
+            Err(Error::MissingFrame(_))
+        ));
+        // A stored record without the field serializes as before.
+        let meta = db.traj_meta(0).unwrap().unwrap();
+        assert!(!serde_json::to_string(&meta).unwrap().contains("metadata"));
+    }
+
+    #[test]
     fn traj_meta_old_json_loads_without_topo_fields() {
         let m: TrajMeta = serde_json::from_str(r#"{"n_frames":3,"source":"a.con"}"#).unwrap();
         assert_eq!(m.n_frames, 3);
@@ -4358,6 +4451,7 @@ mod tests {
         assert!(m.topo_graph.is_none());
         assert!(m.topo_hops.is_none());
         assert!(m.topo_method.is_none());
+        assert!(m.metadata.is_none());
     }
 
     fn seed_topo(db: &ConCorpus, fk: FrameKey, hex: &str) {
