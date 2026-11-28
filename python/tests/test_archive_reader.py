@@ -285,14 +285,17 @@ json.dump(texts, sys.stdout)
 
 
 @pytest.mark.skipif(
-    not (
-        os.environ.get("READCON_DB_REAL_ARCHIVE")
-        and os.environ.get("READCON_DB_CAPI_LIB")
-    ),
-    reason="set READCON_DB_REAL_ARCHIVE and READCON_DB_CAPI_LIB to compare a real archive",
+    not os.environ.get("READCON_DB_CAPI_LIB"),
+    reason="set READCON_DB_CAPI_LIB to a libreadcon_db built with the capi feature",
 )
-def test_real_archive_matches_the_c_abi_text_path():
-    archive = Path(os.environ["READCON_DB_REAL_ARCHIVE"])
+def test_archive_matches_the_c_abi_text_path(tmp_path):
+    """READCON_DB_REAL_ARCHIVE names an archive to compare, else one is written."""
+    real = os.environ.get("READCON_DB_REAL_ARCHIVE")
+    if real:
+        archive = Path(real)
+    else:
+        archive = tmp_path / "obs-archive" / "observations.rdb"
+        _write_archive(archive.parent, _rows(4))
     lib = os.environ["READCON_DB_CAPI_LIB"]
     # A second LMDB library in this process would open the same environment
     # twice, so the C ABI reads in a child process.
