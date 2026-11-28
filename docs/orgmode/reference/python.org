@@ -47,6 +47,56 @@ The generated page is @@rst::doc:`/reference/python-api`@@.
 
 Optional =select= kwargs: ~exact_hash=~ (16-byte LE xxh3-128), =energy_min= / =energy_max=, =fmax_min= / =fmax_max=, =mass_min= / =mass_max=, =volume_min= / =volume_max=, =frame_index_min= / =frame_index_max=, =charge_min= / =charge_max=, =element_exact=, =element_min=, =formula=, =require_forces=, =require_velocities=, =require_energy=, =limit=.
 
+** Observation archives
+:PROPERTIES:
+:CUSTOM_ID: observation-archives
+:END:
+An observation archive is a corpus directory, =observations.rdb=, that a consumer such as a GP surrogate fills with the oracle evaluations it made. The C writer is =rkrdb_archive_open= / =rkrdb_archive_append=. =ObservationArchive= is the same writer in Python. =ArchiveReader= opens any corpus read-only and returns each stored frame as a =readcon.ConFrame=, so =readcon= must be installed.
+
+#+begin_src python
+from readcon_db import ArchiveReader
+
+with ArchiveReader("out/obs-archive") as archive:  # or ".../observations.rdb"
+    print(len(archive), archive.n_trajectories)
+    for obs in archive:
+        print(obs.traj_id, obs.frame_idx, obs.energy, obs.metadata["units"])
+        xyz = obs.frame.coords_array()[obs.caller_order]
+        forces = obs.frame.forces_array()[obs.caller_order]
+    last = archive[-1]
+    frame = archive.frame(traj_id=3)            # readcon.ConFrame
+    text = archive.text(traj_id=3, frame_idx=0)  # stored CON text
+#+end_src
+
+| Call | Returns |
+|------+---------|
+| =ArchiveReader(path)= | =path= is the corpus directory or the archive directory that holds =observations.rdb= |
+| =len(archive)=, =archive.keys()= | observation count, and the =(traj_id, frame_idx)= keys in ascending order |
+| =archive.n_trajectories=, =trajectory_ids()=, =n_frames(t)=, =source(t)= | trajectory count, ids, frames per trajectory, the source label the writer stored |
+| =iter(archive)=, =archive[i]= | =Observation= objects in key order, =i= may be negative |
+| =archive.get(t, f=0)=, =trajectory(t)= | one =Observation=, or every frame of one trajectory |
+| =archive.frame(t, f=0)=, =text(t, f=0)= | the =readcon.ConFrame=, or the stored CON text |
+| =refresh()= | takes the key list again and returns the new count |
+| =close()=, =closed= | closes the LMDB environment, and whether it is closed |
+
+An =Observation= has =traj_id=, =frame_idx=, =key=, =index= (its position in key order), =text=, =frame=, =natoms=, =energy= and =metadata= (the JSON metadata line), and =caller_order=.
+
+The archive writer stores one single-frame trajectory per evaluation, with trajectory ids =0, 1, 2, ...= in append order. Other writers can store several frames per trajectory, and the reader keys every frame. =frame= is in stored CON order, which groups atoms by type. The writer stores caller index =i= as the =atom_id= of each atom, and =caller_order[i]= is the stored row of caller atom =i=. A frame whose atom ids are not =0..natoms= raises =ValueError= on =caller_order=.
+
+The key list is taken at open. A writer in another process can keep appending, and =refresh()= picks up the new rows. LMDB does not support opening one environment twice in the same process. Close an =ObservationArchive= before an =ArchiveReader= opens that archive in the same process. Reading takes a reader slot in =lock.mdb=, so the reader needs write permission on the corpus directory and its files. Without it the open fails with =ArchiveError= (=Permission denied=). Copy the archive first when it is not yours to write.
+
+A missing path raises =FileNotFoundError=. A directory that holds no corpus, or one that LMDB cannot open, raises =readcon_db.ArchiveError= (a =RuntimeError=). An absent key or trajectory raises =KeyError=, a position past the end raises =IndexError=, and a closed reader raises =ValueError=.
+
+#+begin_src python
+from readcon_db import ObservationArchive
+
+with ObservationArchive("out/obs-archive", atomic_numbers=[1, 8, 1], cell=[25.0, 25.0, 25.0]) as w:
+    w.append(positions, forces, energy)  # (natoms, 3) rows, caller order
+    w.flush()
+    positions, forces, energy = w.fetch(0)
+#+end_src
+
+=append= queues the row for a background thread and returns. =flush= waits until every queued row is stored or counted in =dropped=. =committed= counts stored rows, including those from earlier runs.
+
 ** MPI: pack on root, Bcast on the caller communicator
 :PROPERTIES:
 :CUSTOM_ID: mpi-pack-on-root-bcast-on-the-caller-communicator
