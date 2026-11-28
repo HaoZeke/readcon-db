@@ -23,7 +23,7 @@ pub const RKRDB_NULL: c_int = -3;
 /// Breaking-change major for the public C ABI.
 pub const RKRDB_ABI_VERSION_MAJOR: u32 = 1;
 /// Additive-change minor for the public C ABI.
-pub const RKRDB_ABI_VERSION_MINOR: u32 = 3;
+pub const RKRDB_ABI_VERSION_MINOR: u32 = 4;
 /// Layout revision for exported records and the handle contract.
 pub const RKRDB_ABI_LAYOUT_REVISION: u32 = 1;
 
@@ -50,7 +50,7 @@ pub extern "C" fn rkrdb_abi_layout_revision() -> u32 {
 /// The pointer refers to static storage and must not be freed.
 #[no_mangle]
 pub extern "C" fn rkrdb_abi_stamp() -> *const c_char {
-    const STAMP: &[u8] = b"readcon-db/abi-1.3/layout-1\0";
+    const STAMP: &[u8] = b"readcon-db/abi-1.4/layout-1\0";
     STAMP.as_ptr() as *const c_char
 }
 
@@ -675,6 +675,89 @@ pub unsafe extern "C" fn rkrdb_set_units(
             RKRDB_ERR
         }
     }
+}
+
+/// Replace the caller-defined metadata object of `traj_id` with
+/// `metadata_json` (a JSON object). `RKRDB_NOT_FOUND` when the trajectory
+/// does not exist. Added in ABI 1.4.
+#[no_mangle]
+pub unsafe extern "C" fn rkrdb_set_trajectory_metadata(
+    id: usize,
+    traj_id: u64,
+    metadata_json: *const c_char,
+) -> c_int {
+    if metadata_json.is_null() {
+        return RKRDB_NULL;
+    }
+    let text = match unsafe { CStr::from_ptr(metadata_json) }.to_str() {
+        Ok(t) => t,
+        Err(_) => return RKRDB_ERR,
+    };
+    let value: serde_json::Value = match serde_json::from_str(text) {
+        Ok(v) => v,
+        Err(e) => {
+            set_err_id(id, format!("trajectory metadata is not JSON: {e}"));
+            return RKRDB_ERR;
+        }
+    };
+    let corpus = match corpus_arc(id) {
+        Ok(c) => c,
+        Err(c) => return c,
+    };
+    match corpus.set_trajectory_metadata(traj_id, value) {
+        Ok(()) => RKRDB_OK,
+        Err(e @ crate::error::Error::MissingFrame(_)) => {
+            set_err_id(id, e);
+            RKRDB_NOT_FOUND
+        }
+        Err(e) => {
+            set_err_id(id, e);
+            RKRDB_ERR
+        }
+    }
+}
+
+/// Write the caller-defined metadata object of `traj_id` as JSON into `buf`
+/// (NUL-terminated). `out_len`, when not null, receives the JSON length
+/// without the NUL, also when `buf` is too small (then `RKRDB_ERR`), so a
+/// caller can size the buffer. `RKRDB_NOT_FOUND` when the trajectory does
+/// not exist or carries no metadata. Added in ABI 1.4.
+#[no_mangle]
+pub unsafe extern "C" fn rkrdb_trajectory_metadata(
+    id: usize,
+    traj_id: u64,
+    buf: *mut c_char,
+    buflen: usize,
+    out_len: *mut usize,
+) -> c_int {
+    let corpus = match corpus_arc(id) {
+        Ok(c) => c,
+        Err(c) => return c,
+    };
+    let text = match corpus.trajectory_metadata(traj_id) {
+        Ok(Some(v)) => v.to_string(),
+        Ok(None) => return RKRDB_NOT_FOUND,
+        Err(e @ crate::error::Error::MissingFrame(_)) => {
+            set_err_id(id, e);
+            return RKRDB_NOT_FOUND;
+        }
+        Err(e) => {
+            set_err_id(id, e);
+            return RKRDB_ERR;
+        }
+    };
+    if !out_len.is_null() {
+        unsafe { *out_len = text.len() };
+    }
+    if buf.is_null() || text.len() + 1 > buflen {
+        set_err_id(id, "trajectory_metadata buffer too small");
+        return RKRDB_ERR;
+    }
+    unsafe {
+        ptr::copy_nonoverlapping(text.as_ptr(), buf as *mut u8, text.len());
+        *buf.add(text.len()) = 0;
+    }
+    RKRDB_OK
 }
 
 /// Write the frame `units` object as JSON into `buf` (NUL-terminated).
@@ -1828,6 +1911,61 @@ mod tests {
                 RKRDB_OK
             );
             assert!(n > first);
+            rkrdb_close(id);
+        }
+    }
+
+    #[test]
+    fn c_abi_trajectory_metadata_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = CString::new(dir.path().to_str().unwrap()).unwrap();
+        let con = CString::new(fixture("tiny_cuh2.con").to_str().unwrap()).unwrap();
+        let summary = CString::new(r#"{"barrier_eV":1.5,"oracle_calls":12}"#).unwrap();
+        let not_object = CString::new("[1,2]").unwrap();
+        let mut id = 0usize;
+        let mut n = 0u32;
+        unsafe {
+            assert_eq!(rkrdb_open(path.as_ptr(), &mut id), RKRDB_OK);
+            assert_eq!(
+                rkrdb_append_trajectory(id, 2, con.as_ptr(), &mut n),
+                RKRDB_OK
+            );
+            let mut len = 0usize;
+            assert_eq!(
+                rkrdb_trajectory_metadata(id, 2, ptr::null_mut(), 0, &mut len),
+                RKRDB_NOT_FOUND
+            );
+            assert_eq!(
+                rkrdb_set_trajectory_metadata(id, 7, summary.as_ptr()),
+                RKRDB_NOT_FOUND
+            );
+            assert_eq!(
+                rkrdb_set_trajectory_metadata(id, 2, not_object.as_ptr()),
+                RKRDB_ERR
+            );
+            assert_eq!(
+                rkrdb_set_trajectory_metadata(id, 2, ptr::null()),
+                RKRDB_NULL
+            );
+            assert_eq!(
+                rkrdb_set_trajectory_metadata(id, 2, summary.as_ptr()),
+                RKRDB_OK
+            );
+            let mut small = vec![0i8; 4];
+            assert_eq!(
+                rkrdb_trajectory_metadata(id, 2, small.as_mut_ptr(), small.len(), &mut len),
+                RKRDB_ERR
+            );
+            let mut buf = vec![0i8; len + 1];
+            assert_eq!(
+                rkrdb_trajectory_metadata(id, 2, buf.as_mut_ptr(), buf.len(), &mut len),
+                RKRDB_OK
+            );
+            let text = CStr::from_ptr(buf.as_ptr()).to_str().unwrap();
+            assert_eq!(text.len(), len);
+            let back: serde_json::Value = serde_json::from_str(text).unwrap();
+            assert_eq!(back["barrier_eV"], 1.5);
+            assert_eq!(back["oracle_calls"], 12);
             rkrdb_close(id);
         }
     }

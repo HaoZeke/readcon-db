@@ -18,7 +18,7 @@ extern "C" {
 /** Breaking-change major for the public C ABI. */
 #define RKRDB_ABI_VERSION_MAJOR 1
 /** Additive-change minor for the public C ABI. */
-#define RKRDB_ABI_VERSION_MINOR 3
+#define RKRDB_ABI_VERSION_MINOR 4
 /** Layout revision for exported records and the handle contract. */
 #define RKRDB_ABI_LAYOUT_REVISION 1
 
@@ -28,7 +28,7 @@ uint32_t rkrdb_abi_version_major(void);
 uint32_t rkrdb_abi_version_minor(void);
 /** Layout revision of the loaded library. */
 uint32_t rkrdb_abi_layout_revision(void);
-/** Stable human-readable ABI stamp, e.g. "readcon-db/abi-1.3/layout-1". Static; do not free. */
+/** Stable human-readable ABI stamp, e.g. "readcon-db/abi-1.4/layout-1". Static; do not free. */
 const char *rkrdb_abi_stamp(void);
 /**
  * Nonzero when the loaded library serves a caller built against the given
@@ -92,6 +92,19 @@ int rkrdb_extend_trajectory_units(size_t id, uint64_t traj_id, const char *path,
 int rkrdb_set_units(size_t id, uint64_t traj_id, const char *units_json, uint32_t *out_n_frames);
 /** Frame units JSON into `buf` (NUL-terminated). */
 int rkrdb_frame_units(size_t id, uint64_t traj_id, uint32_t frame_idx, char *buf, size_t buflen);
+/**
+ * Replace the caller-defined metadata of a trajectory with a JSON object.
+ * RKRDB_NOT_FOUND when the trajectory does not exist. ABI 1.4.
+ */
+int rkrdb_set_trajectory_metadata(size_t id, uint64_t traj_id, const char *metadata_json);
+/**
+ * Trajectory metadata JSON into `buf` (NUL-terminated). `out_len` (may be
+ * NULL) receives the length without the NUL, also when `buf` is too small
+ * (RKRDB_ERR). RKRDB_NOT_FOUND when the trajectory does not exist or has
+ * none. ABI 1.4.
+ */
+int rkrdb_trajectory_metadata(size_t id, uint64_t traj_id, char *buf, size_t buflen,
+                              size_t *out_len);
 int rkrdb_select_basic(size_t id, int64_t traj_id, const char *symbol, uint32_t natoms_min,
                        uint32_t natoms_max, uint32_t limit);
 int rkrdb_select_hash(size_t id, const uint8_t *hash16);
@@ -296,6 +309,25 @@ public:
   void frame_units(uint64_t traj_id, uint32_t frame_idx, char *buf, size_t buflen) {
     if (rkrdb_frame_units(id_, traj_id, frame_idx, buf, buflen) != RKRDB_OK)
       throw std::runtime_error("frame_units failed");
+  }
+
+  void set_trajectory_metadata(uint64_t traj_id, const char *metadata_json) {
+    int st = rkrdb_set_trajectory_metadata(id_, traj_id, metadata_json);
+    if (st != RKRDB_OK)
+      throw_status(id_, st, "set_trajectory_metadata failed");
+  }
+
+  /** Empty string when the trajectory carries no metadata. */
+  std::string trajectory_metadata(uint64_t traj_id) {
+    size_t len = 0;
+    int st = rkrdb_trajectory_metadata(id_, traj_id, nullptr, 0, &len);
+    if (st == RKRDB_NOT_FOUND) return std::string();
+    std::string out(len + 1, '\0');
+    st = rkrdb_trajectory_metadata(id_, traj_id, &out[0], out.size(), &len);
+    if (st != RKRDB_OK)
+      throw_status(id_, st, "trajectory_metadata failed");
+    out.resize(len);
+    return out;
   }
 
   int select_basic(int64_t traj_id, const char *symbol, uint32_t nmin, uint32_t nmax,
