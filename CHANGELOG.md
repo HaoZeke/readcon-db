@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.2.5 - 2026-11-28
+#### Features
+- (**python**) expose the observation archive writer - (791f832) - *HaoZeke*
+- (**python**) read observation archives as readcon frames - (f5b0290) - *HaoZeke*
+- append CON text onto a live trajectory - (8845e31) - *HaoZeke*
+#### Bug Fixes
+- (**corpus**) report a failed key scan instead of truncating it - (8d1becf) - *HaoZeke*
+- (**python**) label a v3.1 clock and its velocities together - (3adeaca) - *HaoZeke*
+#### Documentation
+- (**python**) document reading observation archives - (ca678db) - *HaoZeke*
+- date the citation release with the v0.2.4 tag - (da2940f) - *HaoZeke*
+#### Tests
+- (**python**) compare a written archive with the C ABI text path - (a132632) - *HaoZeke*
+- (**python**) cover archive reads, writes and a real archive - (84dd0b9) - *HaoZeke*
+- pin the claim expiry margin test to its clock - (b4afa8d) - *HaoZeke*
+#### Build system
+- (**python**) depend on readcon 0.23 - (84cef59) - *HaoZeke*
+#### CI
+- run the Python test suite against a built wheel - (3ce9432) - *HaoZeke*
+
 ## v0.2.4 - 2026-11-25
 #### Features
 - expose hash_con_text to c, fortran and python - (6704042) - *HaoZeke*
