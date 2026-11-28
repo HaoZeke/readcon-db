@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use pyo3::create_exception;
-use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyIndexError, PyKeyError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 use readcon_core::iterators::ConFrameIterator;
@@ -557,6 +557,32 @@ impl PyConCorpus {
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
+    /// Replace the metadata object of ``traj_id`` with ``metadata`` (a dict
+    /// of JSON values). It describes the whole trajectory and survives later
+    /// appends. Raises ``KeyError`` when the trajectory does not exist.
+    fn set_trajectory_metadata(
+        &self,
+        py: Python<'_>,
+        traj_id: u64,
+        metadata: Bound<'_, PyDict>,
+    ) -> PyResult<()> {
+        let map = metadata_from_py(py, metadata.as_any())?;
+        let value = serde_json::Value::Object(map.into_iter().collect());
+        self.inner
+            .set_trajectory_metadata(traj_id, value)
+            .map_err(|e| trajectory_err(traj_id, e))
+    }
+
+    /// The metadata dict of ``traj_id``, or ``None`` when none was set.
+    /// Raises ``KeyError`` when the trajectory does not exist.
+    fn trajectory_metadata(&self, py: Python<'_>, traj_id: u64) -> PyResult<Option<Py<PyAny>>> {
+        let value = self
+            .inner
+            .trajectory_metadata(traj_id)
+            .map_err(|e| trajectory_err(traj_id, e))?;
+        value.map(|v| json_to_py(py, &v)).transpose()
+    }
+
     /// Units JSON stored on one frame, or `None` when the frame has no units object.
     fn get_units(&self, traj_id: u64, frame_idx: u32) -> PyResult<Option<String>> {
         let v = self
@@ -1044,6 +1070,20 @@ fn bcast_packed_frames(
         return Err(PyRuntimeError::new_err(msg));
     }
     blob.ok_or_else(|| PyRuntimeError::new_err("empty pack on root"))
+}
+
+/// ``KeyError`` for an absent trajectory, ``RuntimeError`` otherwise.
+pub(crate) fn trajectory_err(traj_id: u64, e: Error) -> PyErr {
+    match e {
+        Error::MissingFrame(_) => PyKeyError::new_err(format!("no trajectory {traj_id}")),
+        other => PyRuntimeError::new_err(other.to_string()),
+    }
+}
+
+/// A JSON value as the Python object ``json.loads`` gives.
+pub(crate) fn json_to_py(py: Python<'_>, value: &serde_json::Value) -> PyResult<Py<PyAny>> {
+    let json = py.import("json")?;
+    Ok(json.call_method1("loads", (value.to_string(),))?.unbind())
 }
 
 fn metadata_from_py(
