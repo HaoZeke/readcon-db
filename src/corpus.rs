@@ -1662,7 +1662,12 @@ impl ConCorpus {
         self.with_write(size, |wtxn| {
             let mut meta: TrajMeta = match self.traj_meta.get(wtxn, &tid_key[..])? {
                 Some(s) => serde_json::from_str(s)?,
-                None => return Err(Error::MissingFrame(FrameKey { traj_id, frame_idx: 0 })),
+                None => {
+                    return Err(Error::MissingFrame(FrameKey {
+                        traj_id,
+                        frame_idx: 0,
+                    }))
+                }
             };
             meta.metadata = Some(metadata.clone());
             self.traj_meta
@@ -1677,7 +1682,10 @@ impl ConCorpus {
     pub fn trajectory_metadata(&self, traj_id: TrajId) -> Result<Option<serde_json::Value>> {
         match self.traj_meta(traj_id)? {
             Some(meta) => Ok(meta.metadata),
-            None => Err(Error::MissingFrame(FrameKey { traj_id, frame_idx: 0 })),
+            None => Err(Error::MissingFrame(FrameKey {
+                traj_id,
+                frame_idx: 0,
+            })),
         }
     }
 
