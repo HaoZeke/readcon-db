@@ -149,8 +149,9 @@ Same-frame MPI: do *not* open the env on every rank. Rank 0 of the *caller commu
 | =compact-join=                  | dest exists; source missing; duplicate traj id, catalog identity, or work-claim key across shards                   |
 | =compact-split=                 | dest exists; source missing                                                                                         |
 | =compact-export-extxyz=         | sharded root without =--sharded=; dest exists; duplicate traj id, catalog identity, or work-claim key across shards |
+| writable opens / =shard-init=   | live LMDB ingest under =/dcache=, =/pnfs=, NFS (=nfs=/=nfs4=), or WebDAV/remote FUSE mounts (stage =data.mdb= after drain) |
 
-On refuse, dest is not created (or a partial dest is removed). Tests: =tests/cli_refuse.rs=, =src/shard.rs=.
+On refuse, dest is not created (or a partial dest is removed). Live LMDB environments (=data.mdb= + =lock.mdb=) require local POSIX =mmap=/=flock= coherence and must never be opened for writes on write-once object stores (dCache / =/pnfs=) or remote FUSE/NFS mounts; ingest locally, close writers, then drain/stage the compacted snapshot. Tests: =tests/cli_refuse.rs=, =src/shard.rs=, =src/corpus.rs=.
 
 ** CLI from a prebuilt clib prefix
 :PROPERTIES:
