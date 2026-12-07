@@ -1,0 +1,9 @@
+# readcon-db
+
+> Mmap-backed LMDB corpus store and observation archives for CON atomic trajectory campaigns in Rust, C, Fortran, and Python.
+
+## Docs
+
+- [Documentation Home](https://lode-org.github.io/readcon-db/)
+- [GitHub Repository](https://github.com/lode-org/readcon-db)
+- [Full Reference](https://lode-org.github.io/readcon-db/llms-full.txt)
