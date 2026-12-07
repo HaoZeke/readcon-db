@@ -5258,4 +5258,27 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn con_spec_v4_ingest_and_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = ConCorpus::open(dir.path()).unwrap();
+        let src = std::fs::read_to_string(fixture("tiny_cuh2.convel")).unwrap();
+        let mut lines: Vec<&str> = src.lines().collect();
+        let v4_meta = r#"{"con_spec_version":4,"time":25.0,"timestep":0.5,"sections":["velocities"],"units":{"length":"angstrom","energy":"eV","mass":"amu","time":"ps"}}"#;
+        lines[1] = v4_meta;
+        let v4_text = format!("{}\n", lines.join("\n"));
+
+        assert_eq!(db.append_trajectory_str(77, &v4_text, "v4-rt").unwrap(), 1);
+        let key = FrameKey {
+            traj_id: 77,
+            frame_idx: 0,
+        };
+        assert_eq!(db.get_frame_text(key).unwrap(), v4_text);
+        let frame = db.get_frame(key).unwrap();
+        assert_eq!(frame.header.spec_version, 4);
+        assert_eq!(frame.header.time(), Some(25.0));
+        assert_eq!(frame.header.timestep(), Some(0.5));
+        assert!(frame.has_velocities());
+    }
 }
