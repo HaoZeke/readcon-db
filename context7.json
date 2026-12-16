@@ -1,0 +1,28 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "readcon-db",
+  "description": "LMDB-backed trajectory and structure database for ReadCon with Rust, C, Fortran, and Python bindings.",
+  "excludeFolders": [
+    "assets",
+    "bench",
+    "benches",
+    "changelog.d",
+    "cmake",
+    "packaging",
+    "paper",
+    "resources",
+    "scripts",
+    "tests",
+    ".github"
+  ],
+  "excludeFiles": [
+    "CHANGELOG.md",
+    "CODE_OF_CONDUCT.md",
+    "Cargo.lock",
+    "LICENSE",
+    "meson_options.txt",
+    "pixi.lock",
+    "pr-text.md"
+  ],
+  "rules": []
+}
